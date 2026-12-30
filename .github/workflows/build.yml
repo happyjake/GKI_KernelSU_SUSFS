@@ -735,7 +735,8 @@ jobs:
               ;;
           esac
           if ! patch -p1 --forward < "$PATCH_FILE"; then
-            echo "::warning::SYSVIPC kABI 补丁应用失败，可能已应用或上下文不匹配"
+            echo "::error::SYSVIPC kABI patch failed"
+            exit 1
           fi
 
           # 5.10 及以下还需要 POSIX_MQUEUE 的 kABI 修复
@@ -1262,6 +1263,18 @@ jobs:
           cp "$SRC_DIR/Image" ./
           cp "$SRC_DIR/Image.lz4" ./
           gzip -n -k -f -9 ./Image > ./Image.gz
+
+      # ==================== Upload Droidspaces CRC evidence ====================
+      - name: Upload Droidspaces CRC evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: droidspaces-evidence-${{ inputs.android_version }}-${{ inputs.kernel_version }}.${{ inputs.sub_level }}
+          if-no-files-found: warn
+          path: |
+            ${{ env.KERNEL_ROOT }}/bazel-bin/common/kernel_aarch64/Module.symvers
+            ${{ env.KERNEL_ROOT }}/bazel-bin/common/kernel_aarch64/vmlinux.symvers
+            ${{ env.KERNEL_ROOT }}/bazel-bin/common/kernel_aarch64/.config
+            ${{ env.KERNEL_ROOT }}/common/arch/arm64/configs/ksu.fragment
 
       # ==================== 创建 AnyKernel3 压缩包 ====================
       - name: 创建 AnyKernel3 压缩包
