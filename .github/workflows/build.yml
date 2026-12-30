@@ -244,7 +244,7 @@ jobs:
           SUSFS_BRANCH="gki-${{ inputs.android_version }}-${{ inputs.kernel_version }}"
 
           echo "克隆 AnyKernel3..."
-          git clone https://github.com/ReSukiSU-GKI/AnyKernel3.git -b "master"
+          git clone https://github.com/cctv18/AnyKernel3.git -b "master"
           rm -rf AnyKernel3/.git
 
           echo "克隆 SUSFS (分支: $SUSFS_BRANCH)..."
@@ -1264,17 +1264,39 @@ jobs:
           cp "$SRC_DIR/Image.lz4" ./
           gzip -n -k -f -9 ./Image > ./Image.gz
 
-      # ==================== Upload Droidspaces CRC evidence ====================
+      # ==================== Collect & Upload Droidspaces CRC evidence ====================
+      - name: Collect Droidspaces CRC evidence
+        run: |
+          mkdir -p droidspaces-evidence
+          find -L "$KERNEL_ROOT/bazel-bin/common" "$KERNEL_ROOT/out" -maxdepth 5 \
+            \( -name "Module.symvers" -o -name "*Module.symvers" -o -name "vmlinux.symvers" -o -name ".config" \) \
+            -type f 2>/dev/null | while IFS= read -r f; do
+              rel=$(echo "$f" | sed "s|^$KERNEL_ROOT/||; s|/|__|g")
+              cp -Lv "$f" "droidspaces-evidence/$rel"
+          done
+          for base in Module.symvers vmlinux.symvers; do
+            found=$(find -L "$KERNEL_ROOT/bazel-bin/common" "$KERNEL_ROOT/out" -maxdepth 5 -name "$base" -type f 2>/dev/null | head -n 1 || true)
+            if [ -n "$found" ]; then
+              cp -Lv "$found" "droidspaces-evidence/$base"
+            fi
+          done
+          cfg_found=$(find -L "$KERNEL_ROOT/bazel-bin/common" "$KERNEL_ROOT/out" -maxdepth 5 -name ".config" -type f 2>/dev/null | head -n 1 || true)
+          if [ -n "$cfg_found" ]; then
+            cp -Lv "$cfg_found" "droidspaces-evidence/kernel.config"
+          fi
+          if [ -f "$KERNEL_ROOT/common/arch/arm64/configs/ksu.fragment" ]; then
+            cp -Lv "$KERNEL_ROOT/common/arch/arm64/configs/ksu.fragment" "droidspaces-evidence/ksu.fragment"
+          fi
+          ls -lh droidspaces-evidence/
+          test -s droidspaces-evidence/Module.symvers -o -s droidspaces-evidence/vmlinux.symvers
+
       - name: Upload Droidspaces CRC evidence
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: droidspaces-evidence-${{ inputs.android_version }}-${{ inputs.kernel_version }}.${{ inputs.sub_level }}
-          if-no-files-found: warn
-          path: |
-            ${{ env.KERNEL_ROOT }}/bazel-bin/common/kernel_aarch64/Module.symvers
-            ${{ env.KERNEL_ROOT }}/bazel-bin/common/kernel_aarch64/vmlinux.symvers
-            ${{ env.KERNEL_ROOT }}/bazel-bin/common/kernel_aarch64/.config
-            ${{ env.KERNEL_ROOT }}/common/arch/arm64/configs/ksu.fragment
+          if-no-files-found: error
+          include-hidden-files: true
+          path: droidspaces-evidence/
 
       # ==================== 创建 AnyKernel3 压缩包 ====================
       - name: 创建 AnyKernel3 压缩包
