@@ -10,6 +10,11 @@ permissions:
 
 on:
   workflow_call: # This allows this workflow to be called from another workflow
+    inputs:
+      use_github_hosted:
+        required: false
+        type: boolean
+        default: false
     outputs:
       susVer:
         description: "The fetched SUSFS version number"
@@ -21,7 +26,7 @@ on:
 
 jobs:
   get_ksu_manager:
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.use_github_hosted && fromJSON('["ubuntu-latest"]') || fromJSON('["self-hosted", "Linux", "X64", "fury-wsl"]') }}
     outputs:
       # 输出1: KSU版本号
       ksuVer: ${{ steps.get_version.outputs.kversion }}
@@ -59,12 +64,21 @@ jobs:
           
       - name: 安装依赖
         run: |
-          sudo apt-get update
-          sudo apt-get install -y git curl jq
+          MISSING=""
+          for p in git curl jq unzip zip; do
+            dpkg -s "$p" >/dev/null 2>&1 || MISSING=1
+          done
+          if [ -n "$MISSING" ]; then
+            sudo apt-get update
+            sudo apt-get install -y git curl jq unzip zip
+          else
+            echo "依赖已就绪，跳过 apt-get。"
+          fi
 
       - name: 获取 KSU & SUSFS 版本
         id: get_version
         run: |
+          rm -rf KernelSU manager-artifacts susfs-module susfs-temp *.apk
           echo "This is the ReSukiSU variant"
           git clone https://github.com/ReSukiSU/ReSukiSU.git KernelSU
 

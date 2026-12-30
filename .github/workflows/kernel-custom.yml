@@ -105,6 +105,11 @@ on:
           - "123"
           - "345"
         default: "off"
+      use_github_hosted:
+        description: "使用 GitHub 托管 Runner (默认 false = 使用自建 fury-wsl)"
+        required: false
+        type: boolean
+        default: false
 
 jobs:
   build-custom-kernel:
@@ -127,7 +132,10 @@ jobs:
       supp_op: ${{ inputs.supp_op || false }}
       enable_susfs: ${{ !inputs.cancel_susfs }}
       droidspaces: ${{ inputs.droidspaces || 'off' }}
+      use_github_hosted: ${{ inputs.use_github_hosted || false }}
 
   get-ksu-manager:
     uses: ./.github/workflows/get-manager.yml
     secrets: inherit
+    with:
+      use_github_hosted: ${{ inputs.use_github_hosted || false }}

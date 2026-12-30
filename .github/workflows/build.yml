@@ -77,11 +77,15 @@ on:
         required: false
         type: string
         default: "off"
+      use_github_hosted:
+        required: false
+        type: boolean
+        default: false
 
 jobs:
   build-kernel:
     name: "${{ inputs.kernel_version }}.${{ inputs.sub_level }}-${{ inputs.android_version }}-${{ inputs.os_patch_level }}-ReSukiSU"
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.use_github_hosted && fromJSON('["ubuntu-latest"]') || fromJSON('["self-hosted", "Linux", "X64", "fury-wsl"]') }}
     timeout-minutes: 60
 
     # ==================== 环境变量配置 ====================
@@ -115,8 +119,9 @@ jobs:
           echo "========================================"
 
       # ==================== 清理磁盘空间 ====================
-      # GitHub Actions 默认磁盘空间有限，需要清理不必要的预装软件
+      # GitHub Actions 默认磁盘空间有限，需要清理不必要的预装软件（自建 Runner 严禁执行）
       - name: 清理磁盘空间
+        if: runner.environment == 'github-hosted'
         uses: endersonmenezes/free-disk-space@v3
         with:
           remove_android: true
@@ -142,6 +147,12 @@ jobs:
           # 构建配置标识
           CONFIG="${{ inputs.android_version }}-${{ inputs.kernel_version }}-${{ inputs.sub_level }}"
           KERNEL_ROOT="$GITHUB_WORKSPACE/$CONFIG"
+          if [ -d "$KERNEL_ROOT" ]; then
+            chmod -R u+w "$KERNEL_ROOT" 2>/dev/null || true
+            rm -rf "$KERNEL_ROOT"
+          fi
+          rm -rf "$GITHUB_WORKSPACE"/{AnyKernel3,susfs4ksu,kernel_patches,SukiSU_patch,Action-Build,bootimgs,droidspaces-evidence,patch-rejects}
+          rm -f "$GITHUB_WORKSPACE"/*.zip "$GITHUB_WORKSPACE"/*.img "$GITHUB_WORKSPACE"/Image*
           mkdir -p "$KERNEL_ROOT"
 
           # 导出环境变量到后续步骤
@@ -178,11 +189,15 @@ jobs:
           fi
 
       # ==================== 安装编译依赖 ====================
-      # 安装内核编译所需的各种工具和库（使用 apt 缓存加速）
+      # 安装内核编译所需的各种工具和库（自建 Runner 已预装则跳过）
       - name: 安装编译依赖
         run: |
-          sudo apt-get update
-          sudo apt-get install -y ccache python3 git curl build-essential libssl-dev bison flex libelf-dev dwarves
+          if dpkg -s ccache python3 git curl build-essential libssl-dev bison flex libelf-dev dwarves wget zip unzip rsync openssl >/dev/null 2>&1; then
+            echo "编译依赖已就绪，跳过 apt-get。"
+          else
+            sudo apt-get update
+            sudo apt-get install -y ccache python3 git curl build-essential libssl-dev bison flex libelf-dev dwarves wget zip unzip rsync openssl
+          fi
 
       # ==================== 配置 ccache ====================
       # ccache 用于缓存编译结果，加速后续构建
@@ -196,6 +211,7 @@ jobs:
 
       # ==================== 恢复 ccache 缓存 ====================
       - name: 恢复 ccache 缓存
+        if: runner.environment == 'github-hosted'
         uses: actions/cache@v5
         with:
           path: ~/.ccache
@@ -206,6 +222,7 @@ jobs:
       # ==================== 缓存工具链 ====================
       # 缓存 AOSP 构建工具，避免每次重新下载
       - name: 缓存工具链
+        if: runner.environment == 'github-hosted'
         id: cache-toolchain
         uses: actions/cache@v5
         with:
@@ -217,12 +234,26 @@ jobs:
       # ==================== 下载工具链 ====================
       # 从 AOSP 镜像下载内核构建工具和 mkbootimg
       - name: 下载工具链
-        if: steps.cache-toolchain.outputs.cache-hit != 'true'
+        if: runner.environment != 'github-hosted' || steps.cache-toolchain.outputs.cache-hit != 'true'
         run: |
           AOSP_MIRROR=https://android.googlesource.com
           BRANCH=main-kernel-build-2024
-          git clone $AOSP_MIRROR/kernel/prebuilts/build-tools -b $BRANCH --depth 1 kernel-build-tools
-          git clone $AOSP_MIRROR/platform/system/tools/mkbootimg -b $BRANCH --depth 1 mkbootimg
+          if [ "${RUNNER_ENVIRONMENT:-}" != "github-hosted" ]; then
+            CACHE_DIR="$HOME/.cache/gki-prebuilt"
+            mkdir -p "$CACHE_DIR"
+            if [ ! -d "$CACHE_DIR/kernel-build-tools" ]; then
+              git clone "$AOSP_MIRROR/kernel/prebuilts/build-tools" -b "$BRANCH" --depth 1 "$CACHE_DIR/kernel-build-tools"
+            fi
+            if [ ! -d "$CACHE_DIR/mkbootimg" ]; then
+              git clone "$AOSP_MIRROR/platform/system/tools/mkbootimg" -b "$BRANCH" --depth 1 "$CACHE_DIR/mkbootimg"
+            fi
+            rm -rf kernel-build-tools mkbootimg
+            cp -al "$CACHE_DIR/kernel-build-tools" kernel-build-tools
+            cp -al "$CACHE_DIR/mkbootimg" mkbootimg
+          else
+            git clone $AOSP_MIRROR/kernel/prebuilts/build-tools -b $BRANCH --depth 1 kernel-build-tools
+            git clone $AOSP_MIRROR/platform/system/tools/mkbootimg -b $BRANCH --depth 1 mkbootimg
+          fi
 
       # ==================== 生成签名密钥 ====================
       # 生成用于 boot.img 签名的 RSA 密钥
@@ -704,6 +735,7 @@ jobs:
       - name: 克隆 Droidspaces 补丁仓库
         if: inputs.droidspaces != 'off'
         run: |
+          rm -rf /tmp/Droidspaces-OSS
           git clone --depth 1 https://github.com/ravindu644/Droidspaces-OSS.git /tmp/Droidspaces-OSS
           echo "DROIDSPACES_PATCHES=/tmp/Droidspaces-OSS/Documentation/resources/kernel-patches/GKI" >> $GITHUB_ENV
 
@@ -1064,11 +1096,9 @@ jobs:
       - name: 配置内核选项
         working-directory: ${{ env.KERNEL_ROOT }}
         run: |
-          cat >> "$DEFCONFIG" << 'EOF'
-          CONFIG_KSU=y
-          CONFIG_TMPFS_XATTR=y
-          CONFIG_TMPFS_POSIX_ACL=y
-          EOF
+          for cfg in CONFIG_KSU CONFIG_TMPFS_XATTR CONFIG_TMPFS_POSIX_ACL; do
+            grep -q "^${cfg}=y$" "$DEFCONFIG" || echo "${cfg}=y" >> "$DEFCONFIG"
+          done
 
           if [ "${{ inputs.ksu_variant }}" == "SukiSU" ] || [ "${{ inputs.ksu_variant }}" == "ReSukiSU" ] || [ "${{ inputs.ksu_variant }}" == "Next" ]; then
             if [[ "${{ inputs.use_kpm }}" == enabled* ]] || [[ "${{ inputs.use_kpm }}" == patched* ]]; then
@@ -1250,7 +1280,7 @@ jobs:
               # 6.1+ 内核使用 Bazel 构建
               # 提取 gki_defconfig 修改到 fragment，避免 bazel trim 检查失败
               FRAG="common/arch/arm64/configs/ksu.fragment"
-              diff "$DEFCONFIG.orig" "$DEFCONFIG" | grep '^>' | sed 's/^> //; s/^[[:space:]]*//' > "$FRAG" || true
+              diff "$DEFCONFIG.orig" "$DEFCONFIG" | grep '^>' | sed 's/^> //; s/^[[:space:]]*//' | awk -F= 'NF { val[$1]=$0; if (!seen[$1]++) order[++n]=$1 } END { for (i=1; i<=n; i++) print val[order[i]] }' > "$FRAG" || true
               cp "$DEFCONFIG.orig" "$DEFCONFIG"
               echo "=== KSU Fragment 内容 ==="
               cat "$FRAG"
@@ -1265,7 +1295,7 @@ jobs:
               if [ "${{ inputs.kernel_version }}" = "6.12" ]; then
                 LTO_FLAG="--lto=none"
               fi
-              tools/bazel build --disk_cache=/home/runner/.cache/bazel --config=fast $LTO_FLAG $FRAG_FLAG //common:kernel_aarch64_dist || exit 1
+              tools/bazel build --disk_cache="$HOME/.cache/bazel" --config=fast $LTO_FLAG $FRAG_FLAG //common:kernel_aarch64_dist || exit 1
               strings ./bazel-bin/common/kernel_aarch64/Image | grep 'Linux version'
             fi
 
@@ -1442,3 +1472,10 @@ jobs:
           path: patch-rejects/
           if-no-files-found: ignore
           compression-level: 9
+
+      - name: 关闭自建 Runner 上的 Bazel 守护进程
+        if: always() && runner.environment != 'github-hosted'
+        run: |
+          if [ -x "$KERNEL_ROOT/tools/bazel" ]; then
+            (cd "$KERNEL_ROOT" && ./tools/bazel shutdown) || true
+          fi
