@@ -812,6 +812,36 @@ jobs:
           enable_config_if_defined CONFIG_NETFILTER_XT_TARGET_REJECT
           enable_config_if_defined CONFIG_IP_NF_TARGET_REJECT
 
+          # 可选: 用户命名空间、IPv6 NAT、Macvlan 与 tmpfs ACL/xattr (Droidspaces-OSS GKI ABI-safe 列表)
+          enable_config_if_defined CONFIG_USER_NS
+          enable_config_if_defined CONFIG_IP6_NF_NAT
+          enable_config_if_defined CONFIG_IP6_NF_TARGET_MASQUERADE
+          enable_config_if_defined CONFIG_IP6_NF_TARGET_REJECT
+          enable_config_if_defined CONFIG_MACVLAN
+          enable_config_if_defined CONFIG_TMPFS_POSIX_ACL
+          enable_config_if_defined CONFIG_TMPFS_XATTR
+
+          # VINTF 兼容: 手机端 compatibility_matrix.*.xml 要求 CONFIG_SYSVIPC=n 与 CONFIG_IP6_NF_NAT=n，
+          # 否则开机弹出系统内部问题提示。仅在 /proc/config.gz 导出的数据中掩码这两项，保留 CONFIG_USER_NS=y 可见。
+          if [ -f "kernel/Makefile" ] && grep -qF '$(obj)/config_data: $(KCONFIG_CONFIG) FORCE' "kernel/Makefile" && ! grep -q 'droidspaces-vintf-mask' "kernel/Makefile"; then
+            python3 - "kernel/Makefile" <<'PY'
+          import sys
+          path = sys.argv[1]
+          src = open(path).read()
+          anchor = "$(obj)/config_data: $(KCONFIG_CONFIG) FORCE\n\t$(call filechk,cat)\n"
+          if src.count(anchor) != 1:
+              sys.exit("ERROR: expected config_data rule once in " + path)
+          mask = (
+              "\t$(Q)sed -i"
+              " -e 's/^CONFIG_SYSVIPC=y$$/# CONFIG_SYSVIPC is not set/'"
+              " -e 's/^CONFIG_IP6_NF_NAT=y$$/# CONFIG_IP6_NF_NAT is not set/'"
+              " $@ # droidspaces-vintf-mask\n"
+          )
+          open(path, "w").write(src.replace(anchor, anchor + mask))
+          PY
+            echo "已添加 VINTF config_data 掩码 (CONFIG_SYSVIPC / CONFIG_IP6_NF_NAT)"
+          fi
+
           echo "Droidspaces 集成完成"
 
       # ==================== Unicode 绕过修复 ====================
