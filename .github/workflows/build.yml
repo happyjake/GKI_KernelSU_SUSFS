@@ -879,6 +879,7 @@ jobs:
           enable_config_if_defined CONFIG_TMPFS_XATTR
 
           # 可选: TCP BBR 拥塞控制与 FQ/FQ_CODEL/CAKE 队列调度 (无 VINTF 限制)
+          enable_config_if_defined CONFIG_TCP_CONG_ADVANCED
           enable_config_if_defined CONFIG_TCP_CONG_BBR
           enable_config_if_defined CONFIG_NET_SCH_FQ
           enable_config_if_defined CONFIG_NET_SCH_FQ_CODEL
