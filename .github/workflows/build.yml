@@ -810,6 +810,22 @@ jobs:
             fi
           }
 
+          enable_module() {
+            local cfg="$1"
+            if grep -q "^${cfg}=m" "$DEFCONFIG"; then
+              echo "  已启用模块: $cfg"
+            elif grep -q "^# ${cfg} is not set" "$DEFCONFIG"; then
+              sed -i "s/^# ${cfg} is not set$/${cfg}=m/" "$DEFCONFIG"
+              echo "  已切换模块: $cfg"
+            elif grep -q "^${cfg}=y" "$DEFCONFIG"; then
+              sed -i "s/^${cfg}=y$/${cfg}=m/" "$DEFCONFIG"
+              echo "  已改为模块: $cfg"
+            else
+              echo "${cfg}=m" >> "$DEFCONFIG"
+              echo "  已添加模块: $cfg"
+            fi
+          }
+
           config_defined() {
             local name="${1#CONFIG_}"
             grep -RqsE --include='Kconfig*' "^[[:space:]]*(menuconfig|config)[[:space:]]+${name}$" .
@@ -821,6 +837,15 @@ jobs:
               enable_config "$cfg"
             else
               echo "  当前内核未定义: $cfg，跳过"
+            fi
+          }
+
+          enable_module_if_defined() {
+            local cfg="$1"
+            if config_defined "$cfg"; then
+              enable_module "$cfg"
+            else
+              echo "  当前内核未定义模块: $cfg，跳过"
             fi
           }
 
@@ -853,10 +878,38 @@ jobs:
           enable_config_if_defined CONFIG_TMPFS_POSIX_ACL
           enable_config_if_defined CONFIG_TMPFS_XATTR
 
-          # 可选: TCP BBR 拥塞控制与 FQ/FQ_CODEL 队列调度 (无 VINTF 限制)
+          # 可选: TCP BBR 拥塞控制与 FQ/FQ_CODEL/CAKE 队列调度 (无 VINTF 限制)
           enable_config_if_defined CONFIG_TCP_CONG_BBR
           enable_config_if_defined CONFIG_NET_SCH_FQ
           enable_config_if_defined CONFIG_NET_SCH_FQ_CODEL
+          enable_config_if_defined CONFIG_NET_SCH_CAKE
+          enable_config_if_defined CONFIG_SECURITY_LANDLOCK
+
+          # IPVLAN (L2/L3): 禁用 IPVLAN_L3S 以避免 select NET_L3_MASTER_DEV 改变 struct net_device kABI
+          if [ -f "drivers/net/Kconfig" ] && grep -q '^config IPVLAN_L3S$' "drivers/net/Kconfig"; then
+            sed -i '/^config IPVLAN_L3S$/,/^config /{s/^[[:space:]]*def_bool y$/\tdef_bool n/}' "drivers/net/Kconfig"
+            enable_config_if_defined CONFIG_IPVLAN
+          fi
+
+          # IoT USB-UART 串口驱动: 匹配 GKI CONFIG_USB_SERIAL=m 构建为模块并注册到 modules.bzl
+          if grep -q '^CONFIG_USB_SERIAL=m$' "$DEFCONFIG" && [ -f "modules.bzl" ]; then
+            enable_module_if_defined CONFIG_USB_SERIAL_CP210X
+            enable_module_if_defined CONFIG_USB_SERIAL_CH341
+            enable_module_if_defined CONFIG_USB_SERIAL_PL2303
+            python3 - "modules.bzl" <<'PY'
+          import sys
+          p = sys.argv[1]
+          s = open(p).read()
+          anchor = '"drivers/usb/serial/ftdi_sio.ko",\n'
+          extra = (
+              '    "drivers/usb/serial/ch341.ko",\n'
+              '    "drivers/usb/serial/cp210x.ko",\n'
+              '    "drivers/usb/serial/pl2303.ko",\n'
+          )
+          if anchor in s and '"drivers/usb/serial/cp210x.ko"' not in s:
+              open(p, "w").write(s.replace(anchor, anchor + extra, 1))
+          PY
+          fi
 
           # VINTF 兼容: 手机端 compatibility_matrix.*.xml 要求 CONFIG_SYSVIPC=n 与 CONFIG_IP6_NF_NAT=n，
           # 否则开机弹出系统内部问题提示。仅在 /proc/config.gz 导出的数据中掩码这两项，保留 CONFIG_USER_NS=y 可见。
@@ -1352,7 +1405,14 @@ jobs:
           if [ -f "$KERNEL_ROOT/common/arch/arm64/configs/ksu.fragment" ]; then
             cp -Lv "$KERNEL_ROOT/common/arch/arm64/configs/ksu.fragment" "droidspaces-evidence/ksu.fragment"
           fi
-          ls -lh droidspaces-evidence/
+          mkdir -p droidspaces-evidence/usb-serial
+          for mod in cp210x.ko ch341.ko pl2303.ko; do
+            mfound=$(find -L "$KERNEL_ROOT/bazel-bin/common" "$KERNEL_ROOT/out" -maxdepth 6 -name "$mod" -type f 2>/dev/null | head -n 1 || true)
+            if [ -n "$mfound" ]; then
+              cp -Lv "$mfound" "droidspaces-evidence/usb-serial/$mod"
+            fi
+          done
+          ls -lh droidspaces-evidence/ droidspaces-evidence/usb-serial/
           test -s droidspaces-evidence/Module.symvers -o -s droidspaces-evidence/vmlinux.symvers
 
       - name: Upload Droidspaces CRC evidence
