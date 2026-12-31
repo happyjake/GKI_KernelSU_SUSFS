@@ -853,6 +853,11 @@ jobs:
           enable_config_if_defined CONFIG_TMPFS_POSIX_ACL
           enable_config_if_defined CONFIG_TMPFS_XATTR
 
+          # 可选: TCP BBR 拥塞控制与 FQ/FQ_CODEL 队列调度 (无 VINTF 限制)
+          enable_config_if_defined CONFIG_TCP_CONG_BBR
+          enable_config_if_defined CONFIG_NET_SCH_FQ
+          enable_config_if_defined CONFIG_NET_SCH_FQ_CODEL
+
           # VINTF 兼容: 手机端 compatibility_matrix.*.xml 要求 CONFIG_SYSVIPC=n 与 CONFIG_IP6_NF_NAT=n，
           # 否则开机弹出系统内部问题提示。仅在 /proc/config.gz 导出的数据中掩码这两项，保留 CONFIG_USER_NS=y 可见。
           if [ -f "kernel/Makefile" ] && grep -qF '$(obj)/config_data: $(KCONFIG_CONFIG) FORCE' "kernel/Makefile" && ! grep -q 'droidspaces-vintf-mask' "kernel/Makefile"; then
